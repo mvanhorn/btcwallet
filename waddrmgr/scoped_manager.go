@@ -1276,12 +1276,10 @@ func (s *ScopedKeyManager) rowInterfaceToManaged(ns walletdb.ReadBucket,
 }
 
 // publicOnlyRowToManaged returns a managed address for enumeration callers
-// that only need address.Address. Chained rows are rebuilt from the account
-// public key. Imported and script rows keep their existing conversion.
-//
-// The chained result is not cached and is not appended to deriveOnUnlock.
-// keyToManaged must not be used here: a public child is queued for private
-// derivation on the next unlock, which enumeration must not retain.
+// that only need address.Address. Chained rows go through
+// chainAddressRowToManaged in public-only mode, which derives them from the
+// account public key and does not append them to deriveOnUnlock. Imported and
+// script rows keep their existing conversion. The result is not cached.
 //
 // This function MUST be called with the manager lock held for writes.
 func (s *ScopedKeyManager) publicOnlyRowToManaged(ns walletdb.ReadBucket,
@@ -1289,7 +1287,7 @@ func (s *ScopedKeyManager) publicOnlyRowToManaged(ns walletdb.ReadBucket,
 
 	switch row := rowInterface.(type) {
 	case *dbChainAddressRow:
-		return s.publicOnlyChainAddressRowToManaged(ns, row)
+		return s.chainAddressRowToManaged(ns, row, true)
 
 	case *dbImportedAddressRow:
 		return s.importedAddressRowToManaged(row)
@@ -1304,59 +1302,6 @@ func (s *ScopedKeyManager) publicOnlyRowToManaged(ns walletdb.ReadBucket,
 	str := fmt.Sprintf("unsupported address type %T", rowInterface)
 
 	return nil, managerError(ErrDatabase, str, nil)
-}
-
-// publicOnlyChainAddressRowToManaged reconstructs one chained address from
-// the account public key. The temporary extended key is zeroed on every exit.
-// No private child is derived, encrypted, or validated.
-//
-// This function MUST be called with the manager lock held for writes.
-func (s *ScopedKeyManager) publicOnlyChainAddressRowToManaged(
-	ns walletdb.ReadBucket, row *dbChainAddressRow) (ManagedAddress, error) {
-
-	// Always pass private=false. loadAccountInfo may still decrypt an
-	// uncached account key, but the child itself stays public.
-	addressKey, acctKey, masterKeyFingerprint, err := s.deriveKeyFromPath(
-		ns, row.account, row.branch, row.index, false,
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	// Zero the derived extended key on every exit, including public-key
-	// parsing and address construction failures.
-	defer addressKey.Zero()
-
-	acctInfo, err := s.loadAccountInfo(ns, row.account)
-	if err != nil {
-		return nil, err
-	}
-
-	pubKey, err := addressKey.ECPubKey()
-	if err != nil {
-		return nil, err
-	}
-
-	internal := row.branch == InternalBranch
-
-	managedAddr, err := newManagedAddressWithoutPrivKey(
-		s, DerivationPath{
-			InternalAccount:      row.account,
-			Account:              acctKey.ChildIndex(),
-			Branch:               row.branch,
-			Index:                row.index,
-			MasterKeyFingerprint: masterKeyFingerprint,
-		}, pubKey, true, s.accountAddrType(acctInfo, internal),
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	if internal {
-		managedAddr.internal = true
-	}
-
-	return managedAddr, nil
 }
 
 // loadAndCacheAddress attempts to load the passed address from the database
